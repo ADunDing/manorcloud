@@ -399,7 +399,7 @@ async fn sync_role(
     let Some(groups) = &identity.groups else {
         eprintln!(
             "sso: the provider sent no groups, so roles were not changed; \
-             make sure the ID token includes the groups claim"
+             make sure the provider allows the groups scope for this client"
         );
         return Ok(());
     };
@@ -781,6 +781,7 @@ fn provider_config<'a>(settings: &'a SsoSettings, redirect_uri: &'a str) -> Prov
         client_id: &settings.client_id,
         client_secret: &settings.client_secret,
         redirect_uri,
+        request_groups: !settings.admin_group.is_empty(),
     }
 }
 

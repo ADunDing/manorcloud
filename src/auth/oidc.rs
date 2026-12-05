@@ -27,6 +27,9 @@ pub struct ProviderConfig<'a> {
     pub client_id: &'a str,
     pub client_secret: &'a str,
     pub redirect_uri: &'a str,
+    /// 是否要求 groups scope：設定了管理員群組時才要求。
+    /// 有些身分提供者（Authelia 等）只給允許的 scope，多要一個沒有允許的就會拒絕登入
+    pub request_groups: bool,
 }
 
 /// 開始登入的結果：把使用者送到 `url`，其餘三個值保存起來，回來時核對
@@ -97,17 +100,15 @@ pub async fn begin(
     .set_redirect_uri(redirect_url(config)?);
 
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-    let (url, state, nonce) = client
-        .authorize_url(
-            CoreAuthenticationFlow::AuthorizationCode,
-            CsrfToken::new_random,
-            Nonce::new_random,
-        )
-        // openid 由套件自動加上；profile 提供建議的帳號名稱，email 作為沒有名稱時的備案
-        .add_scope(Scope::new("profile".to_string()))
-        .add_scope(Scope::new("email".to_string()))
-        .set_pkce_challenge(challenge)
-        .url();
+    let mut request = client.authorize_url(
+        CoreAuthenticationFlow::AuthorizationCode,
+        CsrfToken::new_random,
+        Nonce::new_random,
+    );
+    for scope in scopes(config.request_groups) {
+        request = request.add_scope(Scope::new(scope.to_string()));
+    }
+    let (url, state, nonce) = request.set_pkce_challenge(challenge).url();
 
     Ok(Begin {
         url: url.to_string(),
@@ -187,6 +188,17 @@ fn groups_claim(token: &str) -> Option<Vec<String>> {
     )
 }
 
+/// 除了 openid（由套件自動加上）以外要求的 scope：
+/// profile 提供建議的帳號名稱，email 作為沒有名稱時的備案，
+/// groups 提供所屬群組（Authelia、Pocket ID 等要求了才會給）
+fn scopes(request_groups: bool) -> Vec<&'static str> {
+    let mut scopes = vec!["profile", "email"];
+    if request_groups {
+        scopes.push("groups");
+    }
+    scopes
+}
+
 /// 讀取身分提供者的設定：{issuer}/.well-known/openid-configuration 與它的金鑰
 async fn discover(
     http: &reqwest::Client,
@@ -234,6 +246,12 @@ mod tests {
             groups,
             Some(vec!["authentik Admins".to_string(), "family".to_string()])
         );
+    }
+
+    #[test]
+    fn groups_are_requested_only_with_an_admin_group() {
+        assert_eq!(scopes(false), ["profile", "email"]);
+        assert_eq!(scopes(true), ["profile", "email", "groups"]);
     }
 
     #[test]
