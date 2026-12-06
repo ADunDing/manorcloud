@@ -54,7 +54,7 @@ use crate::{
 };
 
 /// 每段的大小上限。前端每段送 8 到 64 MiB（依網路速度調整），這裡留一倍的餘裕
-const MAX_CHUNK_BYTES: usize = 128 * 1024 * 1024;
+pub(super) const MAX_CHUNK_BYTES: usize = 128 * 1024 * 1024;
 
 pub fn router() -> Router<AppState> {
     Router::new()

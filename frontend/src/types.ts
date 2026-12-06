@@ -62,6 +62,8 @@ export interface Listing {
 export interface ServerConfig {
   /** 單一檔案的上傳上限（位元組） */
   readonly max_upload_bytes: number;
+  /** 上傳的分段大小（位元組）；null：自動，依網速調整 */
+  readonly upload_chunk_bytes: number | null;
 }
 
 /** 垃圾桶中的一個項目（GET /api/trash） */

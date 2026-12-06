@@ -1524,6 +1524,19 @@ table.users .actions-cell {
     text-align: right;
 }
 
+/* 窄螢幕左右捲動時，「⋯」操作欄固定在右邊：不必捲到最右邊才找得到。
+   背景不透明，捲動的欄位從它下面經過；滑過整列時仍跟著變色 */
+table.users th:last-child,
+table.users .actions-cell {
+    position: sticky;
+    right: 0;
+    background: var(--bg);
+}
+
+table.users tbody tr:hover .actions-cell {
+    background: var(--bar);
+}
+
 .icon-button.row-menu {
     width: 32px;
     height: 32px;
@@ -1590,7 +1603,7 @@ select.dialog-input {
     padding: 8px 12px;
 }
 
-.mount-list li + li {
+.mount-list li+li {
     border-top: 1px solid var(--border-soft);
 }
 

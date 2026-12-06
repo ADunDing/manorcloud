@@ -38,7 +38,7 @@ use super::{
     state::{AppState, UploadLimit, WebDavSwitch},
 };
 use crate::{
-    db::{trash as trash_db, user as user_db},
+    db::{settings, trash as trash_db, user as user_db},
     quota::{self, QuotaError},
     space::{Space, SpaceKey},
     storage::{self, USERS_DIR},
@@ -646,18 +646,22 @@ struct ConfigResponse {
     max_upload_bytes: u64,
     /// 是否開放 WebDAV：設定頁面依此顯示應用程式密碼
     webdav: bool,
+    /// 上傳的分段大小；null：自動，由瀏覽器依網速調整
+    upload_chunk_bytes: Option<u64>,
 }
 
 /// GET /api/config。需要登入：沒有理由對未登入的人公開伺服器的設定
 async fn config(
     _user: CurrentUser,
+    State(pool): State<SqlitePool>,
     State(limit): State<UploadLimit>,
     State(webdav): State<WebDavSwitch>,
-) -> Json<ConfigResponse> {
-    Json(ConfigResponse {
+) -> Result<Json<ConfigResponse>, AppError> {
+    Ok(Json(ConfigResponse {
         max_upload_bytes: limit.get(),
         webdav: webdav.enabled(),
-    })
+        upload_chunk_bytes: settings::upload_chunk_bytes(&pool).await?,
+    }))
 }
 
 #[derive(Serialize, Deserialize)]

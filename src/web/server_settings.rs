@@ -3,6 +3,7 @@
 //!   GET /api/admin/settings                  目前的設定
 //!   PUT /api/admin/settings                  上傳上限：{"max_upload_bytes": 位元組數，或 null 使用預設值}
 //!   PUT /api/admin/settings/pending-uploads  每人未完成的上傳數：{"max_pending_uploads": 數量，或 null}
+//!   PUT /api/admin/settings/upload-chunk     上傳的分段大小：{"upload_chunk_bytes": 位元組數，或 null 自動}
 //!   PUT /api/admin/settings/trusted-proxies  反向代理：{"trusted_proxies": "192.168.10.200, 127.0.0.1"}
 //!   PUT /api/admin/settings/webdav           開關 WebDAV：{"enabled": true}
 //!
@@ -25,6 +26,7 @@ use super::{
     state::{
         AppState, DEFAULT_PENDING_UPLOAD_LIMIT, PendingUploadLimit, UploadLimit, WebDavSwitch,
     },
+    uploads::MAX_CHUNK_BYTES,
 };
 use crate::{
     config::{self, Legacy, format_ip_ranges, parse_ip_ranges},
@@ -35,6 +37,8 @@ use crate::{
 const MIN_UPLOAD_BYTES: u64 = 1024 * 1024;
 /// 每人未完成的上傳數最多可以設定成多少
 const MAX_PENDING_UPLOADS: u32 = 100;
+/// 固定的分段大小最小可以設定成多少；最大是伺服器接受的一段（MAX_CHUNK_BYTES，128 MiB）
+const MIN_UPLOAD_CHUNK: u64 = 1024 * 1024;
 /// 反向代理的設定最長幾個字元
 const TRUSTED_PROXIES_MAX: usize = 1000;
 
@@ -45,6 +49,7 @@ pub fn router() -> Router<AppState> {
             "/api/admin/settings/pending-uploads",
             put(set_pending_uploads),
         )
+        .route("/api/admin/settings/upload-chunk", put(set_upload_chunk))
         .route(
             "/api/admin/settings/trusted-proxies",
             put(set_trusted_proxies),
@@ -165,6 +170,8 @@ struct SettingsResponse {
     /// 每人最多幾個未完成的上傳
     max_pending_uploads: u32,
     default_max_pending_uploads: u32,
+    /// 固定的上傳分段大小；null：自動
+    upload_chunk_bytes: Option<u64>,
     /// 反向代理的位址或網段，以逗號分隔
     trusted_proxies: String,
     /// 這個請求的連線來自哪裡。放在反向代理後面時就是代理的位址：管理員照著填就對了
@@ -189,6 +196,7 @@ async fn show(
         custom_max_upload: custom.is_some(),
         max_pending_uploads: pending.get(),
         default_max_pending_uploads: DEFAULT_PENDING_UPLOAD_LIMIT,
+        upload_chunk_bytes: settings::upload_chunk_bytes(&pool).await?,
         trusted_proxies: format_ip_ranges(&proxies.list()),
         connection_from: peer.ip().to_canonical().to_string(),
         webdav_enabled: webdav.enabled(),
@@ -242,6 +250,31 @@ async fn set_pending_uploads(
     }
     settings::set_max_pending_uploads(&pool, req.max_pending_uploads).await?;
     pending.set(req.max_pending_uploads);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadChunkRequest {
+    upload_chunk_bytes: Option<u64>,
+}
+
+/// 上傳的分段大小：自動（null，瀏覽器依網速在 8–64 MiB 之間調整）或固定。
+/// 固定的用途：反向代理限制了單一請求的大小（例如 Cloudflare 的 100 MB）
+async fn set_upload_chunk(
+    _admin: AdminUser,
+    State(pool): State<SqlitePool>,
+    Json(req): Json<UploadChunkRequest>,
+) -> Result<StatusCode, AppError> {
+    if req
+        .upload_chunk_bytes
+        .is_some_and(|bytes| !(MIN_UPLOAD_CHUNK..=MAX_CHUNK_BYTES as u64).contains(&bytes))
+    {
+        return Err(AppError::BadRequest(
+            "The chunk size must be from 1 MB to 128 MB".to_string(),
+        ));
+    }
+    settings::set_upload_chunk_bytes(&pool, req.upload_chunk_bytes).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -355,6 +388,45 @@ mod tests {
             ),
             (Some(MIB), Some(false))
         );
+    }
+
+    #[sqlx::test]
+    async fn administrators_choose_a_fixed_chunk_size_or_auto(pool: SqlitePool) {
+        let t = TestApp::new(pool, MIB).await;
+        let uri = "/api/admin/settings/upload-chunk";
+        let (status, _) = t
+            .json(Method::PUT, uri, Some(json!({"upload_chunk_bytes": 4 * MIB})))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        t.make_admin().await;
+
+        // 預設是自動
+        let (_, body) = t.json(Method::GET, "/api/config", None).await;
+        assert!(body["upload_chunk_bytes"].is_null(), "{body}");
+
+        for bad in [0, MIB - 1, MAX_CHUNK_BYTES as u64 + 1] {
+            let (status, _) = t
+                .json(Method::PUT, uri, Some(json!({"upload_chunk_bytes": bad})))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+
+        let (status, _) = t
+            .json(Method::PUT, uri, Some(json!({"upload_chunk_bytes": 4 * MIB})))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_, body) = t.json(Method::GET, "/api/config", None).await;
+        assert_eq!(body["upload_chunk_bytes"], 4 * MIB);
+        let (_, body) = t.json(Method::GET, "/api/admin/settings", None).await;
+        assert_eq!(body["upload_chunk_bytes"], 4 * MIB);
+
+        // 改回自動
+        let (status, _) = t
+            .json(Method::PUT, uri, Some(json!({"upload_chunk_bytes": null})))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_, body) = t.json(Method::GET, "/api/config", None).await;
+        assert!(body["upload_chunk_bytes"].is_null(), "{body}");
     }
 
     #[sqlx::test]

@@ -59,6 +59,7 @@ Or with Docker Compose, in `compose.yaml`:
 ```yaml
 services:
   manorcloud:
+    container_name: manorcloud
     image: ghcr.io/adunding/manorcloud
     restart: unless-stopped
     stop_grace_period: 35s
@@ -140,12 +141,12 @@ connect to `https://your-server/dav/` with your username and that password.
 
 ## Everyday tasks
 
-| Task                    | Command                                             |
-|-------------------------|-----------------------------------------------------|
-| Upgrade                 | Run the install command again; nothing is lost      |
-| Status / logs           | `systemctl status manorcloud` / `journalctl -u manorcloud -f` |
-| Uninstall, keep files   | `sudo manorcloud uninstall`                         |
-| Uninstall, delete all   | `sudo manorcloud uninstall --purge`                 |
+| Task                  | Command                                                       |
+|-----------------------|---------------------------------------------------------------|
+| Upgrade               | Run the install command again; nothing is lost                |
+| Status / logs         | `systemctl status manorcloud` / `journalctl -u manorcloud -f` |
+| Uninstall, keep files | `sudo manorcloud uninstall`                                   |
+| Uninstall, delete all | `sudo manorcloud uninstall --purge`                           |
 
 ## License
 

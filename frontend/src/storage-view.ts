@@ -97,6 +97,7 @@ export function renderStorage(container: HTMLElement): void {
     errorBox,
     listSlot,
     uploadLimitSection(),
+    uploadChunkSection(),
     pendingUploadsSection(),
     webDavSection(),
   );
@@ -110,6 +111,8 @@ export interface ServerSettings {
   readonly custom_max_upload: boolean;
   readonly max_pending_uploads: number;
   readonly default_max_pending_uploads: number;
+  /** 固定的上傳分段大小（位元組）；null：自動 */
+  readonly upload_chunk_bytes: number | null;
   readonly trusted_proxies: string;
   readonly connection_from: string;
   readonly webdav_enabled: boolean;
@@ -120,6 +123,96 @@ const GB = 1024 ** 3;
 
 /** 每人未完成的上傳數最多可以設定成多少，與伺服器相同 */
 const MAX_PENDING_UPLOADS = 100;
+
+/** 分段大小以 MB 輸入（1024² 位元組），範圍與伺服器相同 */
+const MB = 1024 ** 2;
+const MIN_CHUNK_MB = 1;
+const MAX_CHUNK_MB = 128;
+
+/** 上傳的分段大小：自動（依網速調整），或固定的 MB 數（反向代理限制了請求大小時） */
+function uploadChunkSection(): HTMLElement {
+  const input = h("input", {
+    type: "number",
+    class: "dialog-input limit-input",
+    min: String(MIN_CHUNK_MB),
+    max: String(MAX_CHUNK_MB),
+    step: "1",
+    placeholder: t("Automatic"),
+    "aria-label": t("Chunk size in MB"),
+    disabled: true,
+  });
+  const save = h("button", { type: "submit", class: "primary", disabled: true }, t("Save"));
+  const automatic = h("button", { type: "button", class: "secondary", hidden: true }, t("Use automatic"));
+  const hint = h("p", { class: "hint" });
+  const error = h("p", { class: "error", role: "alert" });
+
+  const show = (settings: ServerSettings): void => {
+    const bytes = settings.upload_chunk_bytes;
+    input.value = bytes === null ? "" : String(Math.round(bytes / MB));
+    input.disabled = false;
+    save.disabled = false;
+    automatic.hidden = bytes === null;
+    hint.textContent =
+      bytes === null
+        ? t("Automatic is in use.")
+        : t("Every piece is {size}.", { size: formatSize(bytes) });
+  };
+  const load = async (): Promise<void> => {
+    try {
+      show(await api.get<ServerSettings>("/api/admin/settings"));
+    } catch (e) {
+      if (!isHandledGlobally(e)) {
+        error.textContent = messageOf(e);
+      }
+    }
+  };
+  const update = async (bytes: number | null): Promise<void> => {
+    error.textContent = "";
+    save.disabled = true;
+    try {
+      await api.put("/api/admin/settings/upload-chunk", { upload_chunk_bytes: bytes });
+      showToast(t("Saved"));
+      await load();
+    } catch (e) {
+      save.disabled = false;
+      if (!isHandledGlobally(e)) {
+        error.textContent = messageOf(e);
+      }
+    }
+  };
+
+  const form = h(
+    "form",
+    { class: "settings-group upload-limit" },
+    h("h3", { class: "group-title" }, t("Upload chunk size")),
+    h(
+      "p",
+      { class: "hint" },
+      t(
+        "Large files are uploaded in pieces. Automatic adjusts the size to the network speed (8 to 64 MB). Set a fixed size only if a reverse proxy limits the size of each request, such as Cloudflare's 100 MB.",
+      ),
+    ),
+    h("div", { class: "limit-row" }, input, h("span", {}, "MB"), save, automatic),
+    hint,
+    error,
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (input.value.trim() === "") {
+      void update(null);
+      return;
+    }
+    const mb = Number(input.value);
+    if (!Number.isInteger(mb) || mb < MIN_CHUNK_MB || mb > MAX_CHUNK_MB) {
+      error.textContent = t("Enter a number from {min} to {max}", { min: MIN_CHUNK_MB, max: MAX_CHUNK_MB });
+      return;
+    }
+    void update(mb * MB);
+  });
+  automatic.addEventListener("click", () => void update(null));
+  void load();
+  return form;
+}
 
 /** 每個人最多幾個未完成的上傳 */
 function pendingUploadsSection(): HTMLElement {

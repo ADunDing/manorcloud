@@ -529,6 +529,15 @@ const UI: Readonly<Record<string, string>> = {
   "How many interrupted uploads each person can keep, to continue later. Uploads with no progress for 24 hours are deleted automatically.":
     "每個人最多可以保留幾個中斷的上傳，之後再接著傳。24 小時沒有進度的上傳會自動刪除。",
   "Enter a number from 1 to {max}": "請輸入 1 到 {max} 之間的數字",
+  "Upload chunk size": "上傳分段大小",
+  "Large files are uploaded in pieces. Automatic adjusts the size to the network speed (8 to 64 MB). Set a fixed size only if a reverse proxy limits the size of each request, such as Cloudflare's 100 MB.":
+    "大檔案會分成好幾段上傳。自動會依網速調整每段的大小（8 到 64 MB）。只有在反向代理限制了每個請求的大小時（例如 Cloudflare 的 100 MB），才需要設定固定的大小。",
+  Automatic: "自動",
+  "Chunk size in MB": "分段大小（MB）",
+  "Use automatic": "改回自動",
+  "Automatic is in use.": "目前使用自動。",
+  "Every piece is {size}.": "每段固定 {size}。",
+  "Enter a number from {min} to {max}": "請輸入 {min} 到 {max} 之間的數字",
   "Reverse proxy": "反向代理",
   "Reverse proxy addresses": "反向代理的位址",
   "If people reach ManorCloud through a reverse proxy such as nginx or Caddy, enter its address. Failed logins are then counted for each visitor, instead of locking everyone out together. Separate several addresses or ranges with commas.":
@@ -748,6 +757,7 @@ const SERVER: Readonly<Record<string, string>> = {
   "The expiry date must be in the future": "到期時間必須在未來",
   "Share not found": "找不到這個分享",
   "The upload limit must be at least 1 MB": "上傳上限至少要 1 MB",
+  "The chunk size must be from 1 MB to 128 MB": "分段大小必須在 1 MB 到 128 MB 之間",
   "Only a file can be shared for a single download": "只有檔案可以設定為只能下載一次",
   "This would go over your storage limit. Delete some files and empty the trash, or ask your administrator for more space.":
     "這樣會超過你的空間上限。請刪除一些檔案並清空垃圾桶，或請管理員給你更多空間。",

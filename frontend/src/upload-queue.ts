@@ -25,6 +25,7 @@ import { h } from "./dom.js";
 import { formatDuration, formatSize } from "./format.js";
 import { icon } from "./icons.js";
 import { startUpload, UploadCancelled, type UploadHandle } from "./upload.js";
+import type { ServerConfig } from "./types.js";
 
 type Status = "pending" | "uploading" | "done" | "failed";
 
@@ -86,12 +87,12 @@ export class UploadQueue {
 
   /**
    * @param onUploaded 一個檔案上傳完成時呼叫，傳入它的目標資料夾與檔案空間（用來決定要不要重新載入列表）
-   * @param uploadLimit 取得上傳上限；無法取得時回傳 null，此時不在前端預先檢查
+   * @param uploadConfig 取得上傳的設定（上限、分段大小）；無法取得時回傳 null，此時不在前端預先檢查、分段大小用自動
    * @param onChunkedSettled 一個分段上傳結束時呼叫（完成、失敗或取消）：未完成的清單可能變了
    */
   constructor(
     private readonly onUploaded: (dir: string, space: Space) => void,
-    private readonly uploadLimit: () => Promise<number | null>,
+    private readonly uploadConfig: () => Promise<ServerConfig | null>,
     private readonly onChunkedSettled: () => void,
   ) {
     this.title = h("strong", { class: "panel-title" });
@@ -197,7 +198,8 @@ export class UploadQueue {
 
   private async uploadOne(entry: Entry): Promise<void> {
     // 送出前先檢查大小：不必傳到一半才收到 413。後端的檢查仍是唯一的權威
-    const limit = await this.uploadLimit();
+    const config = await this.uploadConfig();
+    const limit = config?.max_upload_bytes ?? null;
     if (limit !== null && entry.file.size > limit) {
       this.setStatus(entry, "failed", t("Larger than the {limit} limit", { limit: formatSize(limit) }));
       return;
@@ -210,8 +212,10 @@ export class UploadQueue {
       entry.statusText.textContent = message ?? progressText(entry.fraction);
     };
 
-    // 大檔案分段上傳：斷線後自動從中斷處繼續；小檔案一次送出
-    const chunked = entry.resume !== null || entry.file.size > CHUNKED_THRESHOLD;
+    // 大檔案分段上傳：斷線後自動從中斷處繼續；小檔案一次送出。
+    // 管理員設定了固定的分段大小時（反向代理限制了請求的大小），比它大的檔案就要分段
+    const fixedChunk = config?.upload_chunk_bytes ?? null;
+    const chunked = entry.resume !== null || entry.file.size > (fixedChunk ?? CHUNKED_THRESHOLD);
     if (chunked) {
       // 重新整理後把同一個檔案再拖進同一個資料夾：接著伺服器上未完成的上傳繼續
       const resume = entry.resume ?? (await this.findResumable(entry));
@@ -224,6 +228,7 @@ export class UploadQueue {
       }
       entry.handle = startChunkedUpload(entry.file, entry.dir, {
         space: entry.space,
+        fixedChunk,
         onProgress,
         onNotice,
         onStarted: (id) => {

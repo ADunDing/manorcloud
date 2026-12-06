@@ -78,3 +78,25 @@ pub async fn set_webdav_enabled(pool: &SqlitePool, enabled: bool) -> Result<(), 
         .await
         .map(|_| ())
 }
+
+/// 上傳的分段大小；None：自動（瀏覽器依網速調整）
+pub async fn upload_chunk_bytes(pool: &SqlitePool) -> Result<Option<u64>, sqlx::Error> {
+    let value: Option<i64> =
+        sqlx::query_scalar("SELECT upload_chunk_bytes FROM server_settings WHERE id = 1")
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    Ok(value.and_then(|bytes| u64::try_from(bytes).ok()))
+}
+
+pub async fn set_upload_chunk_bytes(
+    pool: &SqlitePool,
+    bytes: Option<u64>,
+) -> Result<(), sqlx::Error> {
+    let bytes = bytes.map(|b| i64::try_from(b).unwrap_or(i64::MAX));
+    sqlx::query("UPDATE server_settings SET upload_chunk_bytes = ? WHERE id = 1")
+        .bind(bytes)
+        .execute(pool)
+        .await
+        .map(|_| ())
+}

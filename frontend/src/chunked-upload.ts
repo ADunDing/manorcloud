@@ -10,7 +10,7 @@ import { withSpace, type Space } from "./space.js";
 import { readBody, UploadCancelled, type UploadHandle } from "./upload.js";
 
 /**
- * 每段的大小範圍。伺服器接受最多 128 MiB 的一段。
+ * 自動時每段的大小範圍（管理員可以改成固定的大小，見 fixedChunk）。伺服器接受最多 128 MiB 的一段。
  * 每段結束時伺服器都要寫進硬碟並更新紀錄，段落越大，這些等待越少；
  * 但網路慢時一段要傳很久，所以從小的開始，傳得快才加大
  */
@@ -78,6 +78,8 @@ export interface UploadInfo {
 interface ChunkedUploadOptions {
   /** 目標所在的空間（見 space.ts）；沒有時是自己的 My files */
   space?: Space;
+  /** 管理員設定的固定分段大小（位元組）；null：自動，依網速在 MIN_CHUNK 到 MAX_CHUNK 之間調整 */
+  fixedChunk: number | null;
   onProgress: (fraction: number) => void;
   /** 顯示重試等提示，null 代表清除 */
   onNotice: (message: string | null) => void;
@@ -297,13 +299,13 @@ async function run(
 async function sendChunks(
   file: File,
   info: UploadInfo,
-  { onProgress, onNotice }: ChunkedUploadOptions,
+  { fixedChunk, onProgress, onNotice }: ChunkedUploadOptions,
   control: Control,
 ): Promise<void> {
   /** 伺服器已確認的長度：從頭開始連續收到多少 */
   let received = info.received;
   let failures = 0;
-  let chunkSize = MIN_CHUNK;
+  let chunkSize = fixedChunk ?? MIN_CHUNK;
   const parallel = parallelChunks();
   // 需要先向伺服器查詢已確認的位置（重試之前、位置不一致時）
   let needsSync = false;
@@ -369,10 +371,13 @@ async function sendChunks(
             received = Math.max(received, confirmed);
             finished += end - start;
             const took = performance.now() - began;
-            if (took < FAST_CHUNK_MS) {
-              chunkSize = Math.min(chunkSize * 2, MAX_CHUNK);
-            } else if (took > SLOW_CHUNK_MS) {
-              chunkSize = Math.max(chunkSize / 2, MIN_CHUNK);
+            // 自動時依這一段花的時間調整；固定的大小不調整
+            if (fixedChunk === null) {
+              if (took < FAST_CHUNK_MS) {
+                chunkSize = Math.min(chunkSize * 2, MAX_CHUNK);
+              } else if (took > SLOW_CHUNK_MS) {
+                chunkSize = Math.max(chunkSize / 2, MIN_CHUNK);
+              }
             }
             failures = 0;
             onNotice(null);

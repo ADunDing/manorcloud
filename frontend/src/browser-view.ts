@@ -99,25 +99,22 @@ const spaceLabels = new Map<string, string>([["me", t("My files")]]);
 /** 上次的選項：畫面內部重新載入時沿用 */
 let lastOptions: BrowserOptions = { location: MY_FILES, path: [], admin: false, userId: 0 };
 
-/** 上傳上限：向伺服器取得後重複使用一分鐘（管理員可以隨時修改上限） */
-let limitPromise: Promise<number | null> | null = null;
-let limitFetchedAt = 0;
-const LIMIT_CACHE_MS = 60_000;
+/** 上傳的設定（上限、分段大小）：向伺服器取得後重複使用一分鐘（管理員可以隨時修改） */
+let configPromise: Promise<ServerConfig | null> | null = null;
+let configFetchedAt = 0;
+const CONFIG_CACHE_MS = 60_000;
 
-function uploadLimit(): Promise<number | null> {
-  if (Date.now() - limitFetchedAt > LIMIT_CACHE_MS) {
-    limitPromise = null;
-    limitFetchedAt = Date.now();
+function uploadConfig(): Promise<ServerConfig | null> {
+  if (Date.now() - configFetchedAt > CONFIG_CACHE_MS) {
+    configPromise = null;
+    configFetchedAt = Date.now();
   }
-  limitPromise ??= api
-    .get<ServerConfig>("/api/config")
-    .then((config) => config.max_upload_bytes)
-    .catch(() => {
-      // 取得失敗就不在前端預先檢查，交給後端；下次再重試
-      limitPromise = null;
-      return null;
-    });
-  return limitPromise;
+  configPromise ??= api.get<ServerConfig>("/api/config").catch(() => {
+    // 取得失敗就不在前端預先檢查、分段大小用自動，交給後端；下次再重試
+    configPromise = null;
+    return null;
+  });
+  return configPromise;
 }
 
 /** 上傳佇列在整個應用程式中只有一個，切換資料夾時保留 */
@@ -128,7 +125,7 @@ const queue = new UploadQueue(
       reload();
     }
   },
-  uploadLimit,
+  uploadConfig,
   // 分段上傳結束（完成、失敗或取消）：未完成的清單可能變了
   () => pending.refresh(),
 );
