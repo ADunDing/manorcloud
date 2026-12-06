@@ -15,7 +15,10 @@ import type { User } from "./types.js";
 const USERNAME_MIN = 3;
 const USERNAME_MAX = 32;
 const USERNAME_PATTERN = "[a-z0-9_\\-]+"; // pattern 屬性會自動比對整個字串
-const USERNAME_HINT = t("{min}–{max} characters: lowercase letters, digits, underscores and hyphens", { min: USERNAME_MIN, max: USERNAME_MAX });
+const USERNAME_HINT = t(
+  "{min}–{max} characters: lowercase letters, digits, underscores and hyphens",
+  { min: USERNAME_MIN, max: USERNAME_MAX },
+);
 const PASSWORD_MIN = 8;
 const PASSWORD_MAX = 128;
 
@@ -105,19 +108,34 @@ export function renderLogin(
  * - 驗證碼錯誤（400）：留在這裡再試
  * - 等待中的登入過期或猜錯太多次（401）：回到帳號密碼，並說明原因
  */
-function renderTwoFactorStep(container: HTMLElement, onLoggedIn: (user: User) => void): void {
+function renderTwoFactorStep(
+  container: HTMLElement,
+  onLoggedIn: (user: User) => void,
+): void {
   const code = codeInput();
   const errorBox = errorContainer();
   const submitButton = h("button", { type: "submit" }, t("Verify"));
-  const hint = h("p", {}, t("Enter the 6-digit code from your authenticator app."));
+  const hint = h(
+    "p",
+    {},
+    t("Enter the 6-digit code from your authenticator app."),
+  );
   let recovery = false;
-  const toggle = h("button", { type: "button", class: "link" }, t("Use a recovery code instead"));
+  const toggle = h(
+    "button",
+    { type: "button", class: "link" },
+    t("Use a recovery code instead"),
+  );
   toggle.addEventListener("click", () => {
     recovery = !recovery;
     hint.textContent = recovery
-      ? t("Enter one of your recovery codes, like abcd-efgh. Each code works once.")
+      ? t(
+          "Enter one of your recovery codes, like abcd-efgh. Each code works once.",
+        )
       : t("Enter the 6-digit code from your authenticator app.");
-    toggle.textContent = recovery ? t("Use the authenticator app instead") : t("Use a recovery code instead");
+    toggle.textContent = recovery
+      ? t("Use the authenticator app instead")
+      : t("Use a recovery code instead");
     code.inputMode = recovery ? "text" : "numeric";
     code.value = "";
     code.focus();
@@ -167,7 +185,10 @@ function renderTwoFactorStep(container: HTMLElement, onLoggedIn: (user: User) =>
  * SSO 啟用時，在登入表單下方加上「Sign in with …」。
  * 讀不到設定時不顯示：密碼登入不受影響
  */
-async function addSsoButton(form: HTMLElement, errorBox: HTMLElement): Promise<void> {
+async function addSsoButton(
+  form: HTMLElement,
+  errorBox: HTMLElement,
+): Promise<void> {
   let info;
   try {
     info = await ssoInfo();
@@ -258,8 +279,29 @@ export function renderChangeCredentials(
     autocomplete: "new-password",
     maxlength: PASSWORD_MAX,
   });
+  // 邊輸入邊顯示兩次的密碼是否相同，不必按下送出才知道打錯了
+  const matchHint = h("span", { class: "hint", "aria-live": "polite" });
+  const showMatch = (): void => {
+    const confirm = confirmInput.value;
+    if (newInput.value === "" || confirm === "") {
+      matchHint.textContent = "";
+      matchHint.className = "hint";
+    } else if (confirm === newInput.value) {
+      matchHint.textContent = t("The passwords match");
+      matchHint.className = "hint success";
+    } else {
+      matchHint.textContent = t("The passwords don't match yet");
+      matchHint.className = "hint error";
+    }
+  };
+  newInput.addEventListener("input", showMatch);
+  confirmInput.addEventListener("input", showMatch);
   const errorBox = errorContainer();
-  const submitButton = h("button", { type: "submit" }, forced ? t("Finish setup") : t("Save changes"));
+  const submitButton = h(
+    "button",
+    { type: "submit" },
+    forced ? t("Finish setup") : t("Save changes"),
+  );
 
   const form = h(
     "form",
@@ -271,24 +313,43 @@ export function renderChangeCredentials(
       ? h(
           "p",
           { class: "notice", role: "status" },
-          t("You're using a temporary password. Choose your own password; you can also change your username. The temporary password stops working afterwards."),
+          t(
+            "You're using a temporary password. Choose your own password; you can also change your username. The temporary password stops working afterwards.",
+          ),
         )
       : null,
-    labeled(t("Username"), usernameInput, h("span", { class: "hint" }, USERNAME_HINT)),
-    labeled(forced ? t("Current password (the temporary one)") : t("Current password"), currentInput),
+    labeled(
+      t("Username"),
+      usernameInput,
+      h("span", { class: "hint" }, USERNAME_HINT),
+    ),
+    labeled(
+      forced
+        ? t("Current password (the temporary one)")
+        : t("Current password"),
+      currentInput,
+    ),
     labeled(
       t("New password"),
       newInput,
-      h("span", { class: "hint" }, t("{min}–{max} characters", { min: PASSWORD_MIN, max: PASSWORD_MAX })),
+      h(
+        "span",
+        { class: "hint" },
+        t("{min}–{max} characters", { min: PASSWORD_MIN, max: PASSWORD_MAX }),
+      ),
     ),
-    labeled(t("Confirm new password"), confirmInput),
+    labeled(t("Confirm new password"), confirmInput, matchHint),
     errorBox,
     h(
       "div",
       { class: "actions" },
       submitButton,
       onCancel && !forced
-        ? h("button", { type: "button", class: "secondary", onClick: onCancel }, t("Cancel"))
+        ? h(
+            "button",
+            { type: "button", class: "secondary", onClick: onCancel },
+            t("Cancel"),
+          )
         : null,
     ),
   );
@@ -328,11 +389,15 @@ export function renderChangeCredentials(
       currentInput.value = "";
       newInput.value = "";
       confirmInput.value = "";
+      showMatch();
 
       // 依錯誤原因把游標放到最需要修改的欄位
       if (error instanceof FormError) {
         error.field.focus();
-      } else if (error instanceof ApiError && error.code === "wrong_current_password") {
+      } else if (
+        error instanceof ApiError &&
+        error.code === "wrong_current_password"
+      ) {
         currentInput.focus();
       } else if (error instanceof ApiError && error.status === 409) {
         usernameInput.focus();
@@ -402,7 +467,11 @@ function bindSubmit(
 }
 
 /** <input> 包在 <label> 裡：點文字就能聚焦，螢幕閱讀器也知道它的名稱 */
-function labeled(text: string, input: HTMLInputElement, hint?: HTMLElement): HTMLLabelElement {
+function labeled(
+  text: string,
+  input: HTMLInputElement,
+  hint?: HTMLElement,
+): HTMLLabelElement {
   return h("label", {}, text, input, hint ?? null);
 }
 

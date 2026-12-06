@@ -1956,6 +1956,10 @@ table.files .col-location {
     color: var(--error);
 }
 
+.hint.success {
+    color: var(--success);
+}
+
 /* ---------- 兩步驟驗證 ---------- */
 
 .group-title {

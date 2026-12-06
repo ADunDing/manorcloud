@@ -59,6 +59,8 @@ const UI: Readonly<Record<string, string>> = {
   "New password": "新密碼",
   "Confirm new password": "確認新密碼",
   "The new passwords don't match": "兩次輸入的新密碼不一樣",
+  "The passwords match": "兩次輸入的密碼相同",
+  "The passwords don't match yet": "兩次輸入的密碼不一致",
   "Leave empty to keep your password": "留空則保留原本的密碼",
   "{min}–{max} characters": "{min}–{max} 個字元",
   "{min}–{max} characters: lowercase letters, digits, underscores and hyphens":
