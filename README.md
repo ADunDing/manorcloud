@@ -10,6 +10,17 @@ browser. A single program with no dependencies that runs comfortably on a Raspbe
 
 > **Status: early development.** Keep a separate backup of anything important.
 
+## Features
+
+|                                     |                                                                                                                                                                      |
+|-------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **A cloud drive for the household** | Everyone gets their own space. Share links with a password, an expiry date or a single download. Previews, a trash bin, and uploads that pick up where they left off |
+| **Flexible storage**                | Add more disks or NAS shares, share one with chosen people (view only or edit), and move someone's files to another disk in the background                           |
+| **Built-in security**               | Two-factor authentication, single sign-on (OpenID Connect), a separate WebDAV password for each device, and a lockout after repeated failed sign-ins                 |
+| **Easy to run**                     | One program with an SQLite database, Docker images for amd64 and arm64, and settings changed in the web page instead of in files                                     |
+
+Every change goes through static analysis, fuzzing and vulnerability scans; see [SECURITY.md](SECURITY.md).
+
 ## Requirements
 
 64-bit Linux (x86_64 or ARM64) with systemd and glibc 2.34 or later: Ubuntu 22.04, Debian 12,
