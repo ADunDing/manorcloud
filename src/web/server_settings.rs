@@ -395,7 +395,11 @@ mod tests {
         let t = TestApp::new(pool, MIB).await;
         let uri = "/api/admin/settings/upload-chunk";
         let (status, _) = t
-            .json(Method::PUT, uri, Some(json!({"upload_chunk_bytes": 4 * MIB})))
+            .json(
+                Method::PUT,
+                uri,
+                Some(json!({"upload_chunk_bytes": 4 * MIB})),
+            )
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         t.make_admin().await;
@@ -412,7 +416,11 @@ mod tests {
         }
 
         let (status, _) = t
-            .json(Method::PUT, uri, Some(json!({"upload_chunk_bytes": 4 * MIB})))
+            .json(
+                Method::PUT,
+                uri,
+                Some(json!({"upload_chunk_bytes": 4 * MIB})),
+            )
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, body) = t.json(Method::GET, "/api/config", None).await;
