@@ -746,14 +746,7 @@ async fn copy_or_move(cx: &Ctx, from: &RelPath, moving: bool) -> DavResult {
                     "not enough space",
                 ));
             }
-            std::fs::create_dir_all(&tmp)?;
-            let staging = tmp.join(format!("copy-{}", storage::generate_storage_key()));
-            let result = tree::copy_into(&source.path, &staging)
-                .and_then(|()| tree::place(&staging, &dir.path, &name, conflict));
-            if result.is_err() && std::fs::symlink_metadata(&staging).is_ok() {
-                let _ = tree::remove_path(&staging);
-            }
-            result.map(|_| ())
+            tree::copy(&source.path, &tmp, &dir.path, &name, conflict).map(|_| ())
         })
         .await
         .map_err(app_error)?;

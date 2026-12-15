@@ -18,7 +18,8 @@ pub struct Transfer {
     pub to_space: String,
     pub to_dir: String,
     pub done_items: i64,
-    pub placed: bool,
+    /// 移動：接在 done_items 之後、已經放到目的地但還沒刪除來源的項目數
+    pub placed_items: i64,
     pub total_bytes: i64,
     pub done_bytes: i64,
     pub state: String,
@@ -29,8 +30,8 @@ pub struct Transfer {
 
 macro_rules! columns {
     () => {
-        "id, owner_id, kind, from_space, from_dir, names, to_space, to_dir, done_items, placed, \
-         total_bytes, done_bytes, state, error, skipped"
+        "id, owner_id, kind, from_space, from_dir, names, to_space, to_dir, done_items, \
+         placed_items, total_bytes, done_bytes, state, error, skipped"
     };
 }
 
@@ -104,28 +105,44 @@ pub async fn set_progress(
     Ok(updated == 1)
 }
 
-/// 移動：目前的項目已經放到目的地，接下來刪除來源
-pub async fn set_placed(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error> {
-    let updated = sqlx::query("UPDATE transfers SET placed = 1 WHERE id = ? AND state = 'running'")
-        .bind(id)
-        .execute(pool)
-        .await?
-        .rows_affected();
-    Ok(updated == 1)
-}
-
-/// 一個項目完成：推進到下一個
-pub async fn finish_item(
+/// 移動：接下來的 `count` 個項目已經放到目的地（也寫進硬碟了），接下來刪除它們的來源。
+/// 位元組數與略過的項目一起記下：重新啟動時只剩刪除來源
+pub async fn set_placed(
     pool: &SqlitePool,
     id: i64,
+    count: i64,
     done_bytes: i64,
     skipped: &[String],
 ) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(
-        "UPDATE transfers SET done_items = done_items + 1, placed = 0, done_bytes = ?, \
+        "UPDATE transfers SET placed_items = ?, done_bytes = ?, skipped = ?, \
+                updated_at = unixepoch() \
+         WHERE id = ? AND state = 'running'",
+    )
+    .bind(count)
+    .bind(done_bytes)
+    .bind(serde_json::to_string(skipped).unwrap_or_else(|_| "[]".to_string()))
+    .bind(id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(updated == 1)
+}
+
+/// 接下來的 `count` 個項目完成：推進到下一批
+pub async fn finish_items(
+    pool: &SqlitePool,
+    id: i64,
+    count: i64,
+    done_bytes: i64,
+    skipped: &[String],
+) -> Result<bool, sqlx::Error> {
+    let updated = sqlx::query(
+        "UPDATE transfers SET done_items = done_items + ?, placed_items = 0, done_bytes = ?, \
                 skipped = ?, updated_at = unixepoch() \
          WHERE id = ? AND state = 'running'",
     )
+    .bind(count)
     .bind(done_bytes)
     .bind(serde_json::to_string(skipped).unwrap_or_else(|_| "[]".to_string()))
     .bind(id)
@@ -206,7 +223,11 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(finish_item(&pool, t.id, 5, &[]).await.unwrap());
+        assert!(set_placed(&pool, t.id, 1, 5, &[]).await.unwrap());
+        assert_eq!(find(&pool, t.id).await.unwrap().unwrap().placed_items, 1);
+        assert!(finish_items(&pool, t.id, 1, 5, &[]).await.unwrap());
+        let t = find(&pool, t.id).await.unwrap().unwrap();
+        assert_eq!((t.done_items, t.placed_items, t.done_bytes), (1, 0, 5));
         assert_eq!(running(&pool).await.unwrap(), [t.id]);
         assert!(!dismiss(&pool, t.id, carol).await.unwrap());
         assert!(cancel(&pool, t.id, carol).await.unwrap());

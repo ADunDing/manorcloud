@@ -535,22 +535,31 @@ pub fn rename(root: &Path, from: &RelPath, to_parent: &RelPath, name: &str) -> i
     Ok(to)
 }
 
-/// 複製一個檔案或資料夾到 `to_dir`，同名時自動改名。
-/// 先完整複製到 `tmp`（必須和目的地在同一個檔案系統），最後才放到正式的名稱上。
+/// 複製一個檔案或資料夾到 `to_dir` 中的 `name`，同名時依 `on_conflict` 處理（見 `place`）。
+/// 先完整複製到 `tmp`（必須和目的地在同一個檔案系統）並寫進硬碟，最後才放到正式的名稱上。
 /// 略過符號連結、特殊檔案與 ManorCloud 自己的資料夾。回傳實際使用的名稱
-pub fn copy(source: &Path, tmp: &Path, to_dir: &Path, name: &str) -> io::Result<String> {
+pub fn copy(
+    source: &Path,
+    tmp: &Path,
+    to_dir: &Path,
+    name: &str,
+    on_conflict: OnConflict,
+) -> io::Result<String> {
     std::fs::create_dir_all(tmp)?;
+    let sync = crate::storage::FsSync::open(tmp)?;
     let staging = tmp.join(format!("copy-{}", crate::storage::generate_storage_key()));
     let result = copy_into(source, &staging)
-        .and_then(|()| place(&staging, to_dir, name, OnConflict::Rename));
+        .and_then(|()| sync.sync())
+        .and_then(|()| place(&staging, to_dir, name, on_conflict));
     if result.is_err() && std::fs::symlink_metadata(&staging).is_ok() {
         let _ = remove_path(&staging);
     }
     result
 }
 
-/// 複製到一個還不存在的路徑，保留修改時間
-pub fn copy_into(source: &Path, target: &Path) -> io::Result<()> {
+/// 複製到一個還不存在的路徑，保留修改時間。
+/// 不逐一等每個檔案寫進硬碟：呼叫端全部複製完之後用 `storage::FsSync` 一次等完
+fn copy_into(source: &Path, target: &Path) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(source)?;
     if meta.is_file() {
         let mut from = std::fs::OpenOptions::new()
@@ -562,7 +571,6 @@ pub fn copy_into(source: &Path, target: &Path) -> io::Result<()> {
             .create_new(true)
             .open(target)?;
         io::copy(&mut from, &mut to)?;
-        to.sync_all()?;
         if let Ok(time) = meta.modified() {
             let _ = to.set_modified(time);
         }
@@ -607,8 +615,12 @@ impl Progress {
     }
 }
 
+/// 長時間複製時，每複製這麼多就更新一次進度、確認是否被取消
+const COPY_CHUNK: u64 = 4 * 1024 * 1024;
+
 /// 複製一個檔案或資料夾到還不存在的 `to`，一邊累計位元組數；`stop` 被設定時停下來。
-/// 略過符號連結、特殊檔案與 ManorCloud 自己的資料夾（前兩者記錄在 `skipped`）
+/// 略過符號連結、特殊檔案與 ManorCloud 自己的資料夾（前兩者記錄在 `skipped`）。
+/// 不逐一等每個檔案寫進硬碟：呼叫端全部放好之後用 `storage::FsSync` 一次等完
 pub fn copy_tracked(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
     let name = from
         .file_name()
@@ -618,7 +630,7 @@ pub fn copy_tracked(from: &Path, to: &Path, progress: &Progress) -> io::Result<(
 }
 
 fn copy_tracked_into(from: &Path, to: &Path, shown: &str, progress: &Progress) -> io::Result<()> {
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::sync::atomic::Ordering;
 
     let cancelled = || io::Error::new(io::ErrorKind::Interrupted, "cancelled");
@@ -627,7 +639,7 @@ fn copy_tracked_into(from: &Path, to: &Path, shown: &str, progress: &Progress) -
     }
     let meta = std::fs::symlink_metadata(from)?;
     if meta.is_file() {
-        let mut input = std::fs::OpenOptions::new()
+        let input = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(from)?;
@@ -635,19 +647,21 @@ fn copy_tracked_into(from: &Path, to: &Path, shown: &str, progress: &Progress) -
             .write(true)
             .create_new(true)
             .open(to)?;
-        let mut buffer = vec![0u8; 256 * 1024];
+        // 檔案對檔案的 io::copy 在 Linux 上由核心直接複製（copy_file_range，不支援時改用 sendfile），
+        // 資料不經過這個程式的記憶體。一次只複製一個區塊，才能在區塊之間更新進度、及時停下來
+        let mut offset = 0;
         loop {
-            let read = input.read(&mut buffer)?;
-            if read == 0 {
+            let copied = io::copy(&mut (&input).take(COPY_CHUNK), &mut output)?;
+            if copied == 0 {
                 break;
             }
-            output.write_all(&buffer[..read])?;
-            progress.copied.fetch_add(read as u64, Ordering::Relaxed);
+            start_write_back(&output, offset, copied);
+            offset += copied;
+            progress.copied.fetch_add(copied, Ordering::Relaxed);
             if progress.stop.load(Ordering::Relaxed) {
                 return Err(cancelled());
             }
         }
-        output.sync_all()?;
         if let Ok(time) = meta.modified() {
             let _ = output.set_modified(time);
         }
@@ -677,6 +691,25 @@ fn copy_tracked_into(from: &Path, to: &Path, shown: &str, progress: &Progress) -
         progress.skip(shown.to_string());
     }
     Ok(())
+}
+
+/// 請系統在背景開始把檔案的這一段寫進硬碟，不等它完成：讀下一塊的同時寫這一塊，
+/// 最後等硬碟時剩下要寫的就不多。只是提示：做不到也不影響正確性
+#[allow(unsafe_code)]
+fn start_write_back(file: &std::fs::File, offset: u64, len: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let (Ok(offset), Ok(len)) = (i64::try_from(offset), i64::try_from(len)) else {
+            return;
+        };
+        // SAFETY: fd 來自仍然開啟中的 File，在這次呼叫期間一定有效
+        unsafe {
+            libc::sync_file_range(file.as_raw_fd(), offset, len, libc::SYNC_FILE_RANGE_WRITE)
+        };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (file, offset, len);
 }
 
 /// 設定修改時間（資料夾也可以）。失敗不影響內容，忽略
@@ -878,7 +911,8 @@ mod tests {
         std::fs::write(dir.join("docs/sub/a.txt"), b"a").unwrap();
         std::os::unix::fs::symlink("/etc", dir.join("docs/link")).unwrap();
 
-        let name = copy(&dir.join("docs"), &dir.join(".manorcloud/tmp"), dir, "docs").unwrap();
+        let tmp = dir.join(".manorcloud/tmp");
+        let name = copy(&dir.join("docs"), &tmp, dir, "docs", OnConflict::Rename).unwrap();
 
         assert_eq!(name, "docs (1)");
         assert_eq!(std::fs::read(dir.join("docs (1)/sub/a.txt")).unwrap(), b"a");
@@ -890,6 +924,39 @@ mod tests {
             0
         );
         assert_eq!(tree_size(&dir.join("docs (1)")), 1);
+    }
+
+    #[test]
+    fn tracked_copies_count_every_byte_and_stop_when_asked() {
+        use std::sync::atomic::Ordering;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        // 跨過好幾個區塊，最後一塊不滿
+        let content: Vec<u8> = (0..COPY_CHUNK * 2 + 12_345)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        std::fs::create_dir_all(dir.join("from/sub")).unwrap();
+        std::fs::write(dir.join("from/sub/big.bin"), &content).unwrap();
+        std::fs::write(dir.join("from/empty"), b"").unwrap();
+        let old = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        set_modified(&dir.join("from/sub/big.bin"), old);
+
+        let progress = Progress::default();
+        copy_tracked(&dir.join("from"), &dir.join("to"), &progress).unwrap();
+
+        assert_eq!(std::fs::read(dir.join("to/sub/big.bin")).unwrap(), content);
+        assert_eq!(std::fs::read(dir.join("to/empty")).unwrap(), b"");
+        assert_eq!(
+            progress.copied.load(Ordering::Relaxed),
+            content.len() as u64
+        );
+        let copied = std::fs::metadata(dir.join("to/sub/big.bin")).unwrap();
+        assert_eq!(copied.modified().unwrap(), old);
+
+        let stopped = Progress::default();
+        stopped.stop.store(true, Ordering::Relaxed);
+        let err = copy_tracked(&dir.join("from"), &dir.join("again"), &stopped).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
     }
 
     #[tokio::test]

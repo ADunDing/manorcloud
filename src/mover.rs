@@ -1,7 +1,7 @@
 //! 更換一般使用者的儲存位置時，在背景把他的檔案搬過去。
 //!
 //! 1. 把 `{原本的硬碟}/users/{名稱}` 與他在垃圾桶中的項目，複製到目的地的 `.manorcloud/tmp/move-{編號}/`
-//! 2. 全部複製完，改名到正式的位置（同一顆硬碟內，一瞬間完成）
+//! 2. 全部複製完，改名到正式的位置（同一顆硬碟內，一瞬間完成），再等它們全部寫進硬碟
 //! 3. 在一個交易中把使用者換到新位置（垃圾桶的紀錄也一起），並刪除搬移紀錄
 //! 4. 刪除原本位置的資料夾與垃圾桶中的項目
 //!
@@ -20,7 +20,7 @@ use std::time::Duration;
 use sqlx::SqlitePool;
 
 use crate::db::storage::{self as storage_db, Finish};
-use crate::db::trash as trash_db;
+use crate::db::trash::{self as trash_db, TrashItem};
 use crate::{folders, storage, tree};
 
 /// 進度多久寫進資料庫一次。畫面每兩秒讀一次，寫得更頻繁沒有意義
@@ -87,11 +87,13 @@ async fn run(pool: &SqlitePool, data_dir: &Path, move_id: i64) -> Result<(), Str
         let progress = Arc::clone(&progress);
         let (source, staging, from_root) = (source.clone(), staging.clone(), from_root.clone());
         let ids: Vec<i64> = trash.iter().map(|item| item.id).collect();
-        move || -> io::Result<()> {
+        move || -> io::Result<storage::FsSync> {
             if staging.exists() {
                 tree::remove_path(&staging)?;
             }
             std::fs::create_dir_all(staging.join("trash"))?;
+            // 開始複製之前開啟：複製期間寫進這顆硬碟失敗的話，第 2 步才回報得到
+            let sync = storage::FsSync::open(&staging)?;
             if source.is_dir() {
                 tree::copy_tracked(&source, &staging.join("home"), &progress)?;
             } else {
@@ -107,7 +109,7 @@ async fn run(pool: &SqlitePool, data_dir: &Path, move_id: i64) -> Result<(), Str
                     )?;
                 }
             }
-            Ok(())
+            Ok(sync)
         }
     });
     tokio::pin!(copy);
@@ -126,15 +128,18 @@ async fn run(pool: &SqlitePool, data_dir: &Path, move_id: i64) -> Result<(), Str
         remove_quietly(staging).await;
         return Ok(());
     }
-    if let Err(e) = result {
-        remove_quietly(staging).await;
-        return Err(match e.kind() {
-            io::ErrorKind::StorageFull => "the storage location is full".to_string(),
-            _ => format!("cannot copy the files: {e}"),
-        });
-    }
+    let sync = match result {
+        Ok(sync) => sync,
+        Err(e) => {
+            remove_quietly(staging).await;
+            return Err(match e.kind() {
+                io::ErrorKind::StorageFull => "the storage location is full".to_string(),
+                _ => format!("cannot copy the files: {e}"),
+            });
+        }
+    };
 
-    // 2. 放到正式的位置
+    // 2. 放到正式的位置，再等全部寫進硬碟（包括剛剛的改名）：切換之後原本的檔案就會被刪除
     let placed = tokio::task::spawn_blocking({
         let (staging, target, to_root) = (staging.clone(), target.clone(), to_root.clone());
         let ids: Vec<i64> = trash.iter().map(|item| item.id).collect();
@@ -146,16 +151,22 @@ async fn run(pool: &SqlitePool, data_dir: &Path, move_id: i64) -> Result<(), Str
         remove_quietly(staging).await;
         return Err(format!("cannot put the files in place: {e}"));
     }
+    let synced = tokio::task::spawn_blocking(move || sync.sync())
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Err(e) = synced {
+        take_back(target, &to_root, &trash, staging).await;
+        return Err(format!(
+            "cannot write the files to {}: {e}",
+            to_root.display()
+        ));
+    }
 
     // 3. 切換。這一刻之前被取消的話，把剛放好的複本收回
     match storage_db::finish_move(pool, move_id).await.map_err(db)? {
         Finish::Done => {}
         Finish::Cancelled => {
-            remove_quietly(target).await;
-            for item in &trash {
-                remove_quietly(storage::trash_path(&to_root, item.id)).await;
-            }
-            remove_quietly(staging).await;
+            take_back(target, &to_root, &trash, staging).await;
             return Ok(());
         }
     }
@@ -203,6 +214,16 @@ fn place(staging: &Path, target: &Path, to_root: &Path, trash: &[i64]) -> io::Re
         }
     }
     Ok(())
+}
+
+/// 還沒切換時收回放到目的地的複本（My files 與垃圾桶中的項目）與暫存。
+/// 使用者仍在原本的位置，那裡的檔案沒有動過
+async fn take_back(target: PathBuf, to_root: &Path, trash: &[TrashItem], staging: PathBuf) {
+    remove_quietly(target).await;
+    for item in trash {
+        remove_quietly(storage::trash_path(to_root, item.id)).await;
+    }
+    remove_quietly(staging).await;
 }
 
 async fn remove_quietly(path: PathBuf) {

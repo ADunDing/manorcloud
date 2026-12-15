@@ -333,6 +333,106 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn moving_many_items_moves_them_all(pool: SqlitePool) {
+        let t = TestApp::new(pool, MIB).await;
+        let (disk, dir) = with_disk(&t).await;
+        let data = t.data_dir();
+        let mut names: Vec<String> = (0..20).map(|i| format!("f{i:02}.txt")).collect();
+        for name in &names {
+            std::fs::write(data.join(name), name).unwrap();
+        }
+        std::fs::create_dir_all(data.join("docs/sub")).unwrap();
+        std::fs::write(data.join("docs/sub/a.txt"), b"a").unwrap();
+        names.push("docs".to_string());
+
+        let (status, body) = t
+            .json(
+                Method::POST,
+                "/api/transfers",
+                Some(json!({
+                    "kind": "move", "from_space": "me", "names": names,
+                    "to_space": disk.to_string()
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let done = wait(&t, body["id"].as_i64().unwrap()).await;
+
+        assert_eq!(done["state"], "done", "{done}");
+        assert_eq!(done["done_items"], 21);
+        assert_eq!(done["done_bytes"], 20 * 7 + 1);
+        for name in &names[..20] {
+            assert_eq!(
+                std::fs::read(dir.path().join(name)).unwrap(),
+                name.as_bytes()
+            );
+            assert!(!data.join(name).exists(), "{name}");
+        }
+        assert_eq!(
+            std::fs::read(dir.path().join("docs/sub/a.txt")).unwrap(),
+            b"a"
+        );
+        assert!(!data.join("docs").exists());
+    }
+
+    #[sqlx::test]
+    async fn a_restart_only_deletes_the_sources_of_placed_items(pool: SqlitePool) {
+        let t = TestApp::new(pool, MIB).await;
+        let (disk, dir) = with_disk(&t).await;
+        let data = t.data_dir();
+        // 中斷前：a 已經完成；b、c 已經放到目的地，還沒刪除來源；d 還沒開始
+        for name in ["b", "c", "d"] {
+            std::fs::write(data.join(name), name).unwrap();
+        }
+        for name in ["a", "b", "c"] {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+        let names = ["a", "b", "c", "d"].map(String::from);
+        let created = transfers_db::create(
+            &t.pool,
+            &NewTransfer {
+                owner_id: t.user_id,
+                kind: "move",
+                from_space: "me",
+                from_dir: "",
+                names: &names,
+                to_space: &disk.to_string(),
+                to_dir: "",
+                total_bytes: 4,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE transfers SET done_items = 1, placed_items = 2, done_bytes = 3 WHERE id = ?",
+        )
+        .bind(created.id)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+
+        transfer::spawn(t.pool.clone(), Arc::from(data.as_path()), created.id);
+        let done = wait(&t, created.id).await;
+
+        assert_eq!(done["state"], "done", "{done}");
+        assert_eq!(
+            (done["done_items"].as_i64(), done["done_bytes"].as_i64()),
+            (Some(4), Some(4))
+        );
+        // b、c 沒有再複製一次（沒有「b (1)」），來源都刪除了
+        let mut placed: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|item| item.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        placed.sort();
+        assert_eq!(placed, ["a", "b", "c", "d"]);
+        for name in ["b", "c", "d"] {
+            assert!(!data.join(name).exists(), "{name}");
+        }
+    }
+
+    #[sqlx::test]
     async fn bad_requests_are_refused_before_starting(pool: SqlitePool) {
         let t = TestApp::new(pool, MIB).await;
         std::fs::create_dir_all(t.home("carol").join("docs")).unwrap();

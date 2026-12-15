@@ -490,7 +490,7 @@ async fn copy(
                 "not enough space",
             ));
         }
-        tree::copy(&source, &tmp, &target, &name)
+        tree::copy(&source, &tmp, &target, &name, OnConflict::Rename)
     })
     .await?;
     Ok((StatusCode::CREATED, Json(NameResponse { name: copied })))

@@ -21,6 +21,7 @@ pub mod tar;
 
 use std::ffi::CString;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -168,6 +169,35 @@ pub fn disk_space(path: &Path) -> io::Result<DiskSpace> {
     })
 }
 
+/// 等一整個檔案系統的寫入都進到硬碟（syncfs），取代複製時每個檔案各 fsync 一次。
+///
+/// 每次 fsync 都要等硬碟確認一次，在 SD 卡與傳統硬碟上一次可能要幾十毫秒，
+/// 一萬個檔案就是好幾分鐘；全部寫完之後 syncfs 只要等一次。
+///
+/// 要在開始寫入之前建立：syncfs 只回報開啟之後才發生的寫入錯誤
+pub struct FsSync(std::fs::File);
+
+impl FsSync {
+    /// `path` 是那個檔案系統上任何一個已經存在的資料夾
+    pub fn open(path: &Path) -> io::Result<FsSync> {
+        std::fs::File::open(path).map(FsSync)
+    }
+
+    /// 等開啟之後的寫入（包括建立、改名與刪除）全部進到硬碟。
+    /// 這段期間有寫入失敗（例如硬碟壞軌）時回傳錯誤（Linux 5.8 起的核心才會回報）
+    #[allow(unsafe_code)]
+    pub fn sync(&self) -> io::Result<()> {
+        // SAFETY: fd 來自仍然開啟中的 File，在這次呼叫期間一定有效
+        let rc = unsafe { libc::syncfs(self.0.as_raw_fd()) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // 有日誌的檔案系統（ext4、XFS、Btrfs）在 syncfs 裡就會要硬碟清空自己的寫入快取；
+        // FAT32、exFAT、NTFS 只把資料交給硬碟，要 fsync 才會清空。再 fsync 這個資料夾一次補上
+        self.0.sync_all()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +221,15 @@ mod tests {
         for bad in ["", ".", "..", "a/b", ".hidden", "a b"] {
             assert_eq!(user_dir(root, bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_whole_filesystem_can_be_synced() {
+        let root = tempfile::tempdir().unwrap();
+        let sync = FsSync::open(root.path()).unwrap();
+        std::fs::write(root.path().join("a"), b"a").unwrap();
+        sync.sync().unwrap();
+        assert!(FsSync::open(&root.path().join("missing")).is_err());
     }
 
     #[test]
