@@ -11,3 +11,4 @@ cookies.txt
 /docker/
 /frontend/public/icons/
 /frontend/public/vendor/
+/.cargo
