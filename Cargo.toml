@@ -32,6 +32,8 @@ openidconnect = { version = "4.1", default-features = false, features = ["reqwes
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 hmac = "0.13"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+# 縮圖：JPEG 在解碼時就縮小（image 用的 zune-jpeg 不支援）。platform_independent：不用 SIMD，完全沒有 unsafe
+jpeg-decoder = { version = "0.3.2", default-features = false, features = ["platform_independent"] }
 sha1 = "0.11"
 qrcode = { version = "0.15", default-features = false }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
