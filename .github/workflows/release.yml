@@ -41,7 +41,7 @@ jobs:
 
       # 發布用的建置不使用快取：快取可能被其他工作流程寫入（cache poisoning），
       # 發布的檔案只能來自乾淨的下載
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
@@ -90,7 +90,7 @@ jobs:
       # SBOM：這個版本用到的所有套件（Rust 與前端）的清單，SPDX 格式。
       # 之後某個套件被發現漏洞時，可以直接查出哪些版本受影響
       - name: Create the SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: spdx-json
