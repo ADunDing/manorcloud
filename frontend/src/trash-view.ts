@@ -11,6 +11,7 @@ import { MY_FILES, trashHref, type Location } from "./router.js";
 import { spaceOfLocation, withSpace, type Space } from "./space.js";
 import type { StorageOverview } from "./types.js";
 import { confirmDialog } from "./dialogs.js";
+import { forgetDisks, storageOverview } from "./disks.js";
 import { h } from "./dom.js";
 import { FileList, loadView, saveView, type ViewMode } from "./file-list.js";
 import { icon, type IconName } from "./icons.js";
@@ -79,7 +80,7 @@ export function renderTrash(
     try {
       const [items, storage] = await Promise.all([
         api.get<TrashItem[]>(withSpace("/api/trash", space)),
-        options.admin ? api.get<StorageOverview>("/api/admin/storage") : Promise.resolve(null),
+        options.admin ? storageOverview() : Promise.resolve(null),
       ]);
       if (token !== loading) {
         return;
@@ -88,6 +89,8 @@ export function renderTrash(
       current = new TrashView(container, items, notice);
       current.mount();
     } catch (error) {
+      // 打不開：硬碟可能剛被移除。下一次重新取得硬碟清單
+      forgetDisks();
       if (token !== loading || isHandledGlobally(error)) {
         return;
       }

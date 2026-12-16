@@ -4,6 +4,7 @@ import { t } from "./i18n.js";
 import { api, ApiError, onPasswordChangeRequired, onUnauthorized } from "./api.js";
 import { renderChangeCredentials, renderLogin } from "./auth-view.js";
 import { chooseFiles, chooseUploadFolder, leaveBrowser, mountPanels, newFolder, renderBrowser } from "./browser-view.js";
+import { forgetDisks } from "./disks.js";
 import { h } from "./dom.js";
 import { renderPublicShare, renderShares, shareToken } from "./shares.js";
 import { loadIconMap } from "./file-types.js";
@@ -172,6 +173,8 @@ function showHome(user: User): void {
 function showLoggedOut(notice?: string): void {
   screen = "login";
   currentUser = null;
+  // 下一個登入的人不能看到上一個人的硬碟清單
+  forgetDisks();
   leaveBrowser();
   leaveTrash();
   closeMenus();

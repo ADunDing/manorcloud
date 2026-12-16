@@ -8,6 +8,7 @@
 import { api, ApiError, isHandledGlobally } from "./api.js";
 import { copyText } from "./clipboard.js";
 import { chooseArchiveFormat } from "./dialogs.js";
+import { storageOverview } from "./disks.js";
 import { h } from "./dom.js";
 import { fileIconName, folderIconName, iconUrl } from "./file-types.js";
 import { formatSize, formatTime } from "./format.js";
@@ -15,7 +16,6 @@ import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { apiUrl, type Space } from "./space.js";
 import { showToast } from "./toast.js";
-import type { StorageOverview } from "./types.js";
 
 /** GET /api/shares 的一筆。對應 Rust 端 web/shares.rs 的 ShareResponse */
 interface Share {
@@ -229,7 +229,7 @@ export function renderShares(container: HTMLElement, admin: boolean): void {
     let shares: Share[];
     try {
       if (admin && labels.size === 1) {
-        const storage = await api.get<StorageOverview>("/api/admin/storage");
+        const storage = await storageOverview();
         for (const volume of storage.volumes) {
           labels.set(volume.id === null ? "default" : String(volume.id), volume.name);
         }

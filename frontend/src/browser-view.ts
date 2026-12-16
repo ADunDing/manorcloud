@@ -10,6 +10,7 @@ import { t, tNodes } from "./i18n.js";
 import { api, ApiError, isHandledGlobally } from "./api.js";
 import { h } from "./dom.js";
 import { chooseArchiveFormat, chooseDownload, confirmDialog, nameDialog, type ArchiveFormat } from "./dialogs.js";
+import { forgetDisks, myMounts, storageOverview } from "./disks.js";
 import {
   DRAG_TYPE,
   FileList,
@@ -38,7 +39,7 @@ import { filesHref, MY_FILES, type Location } from "./router.js";
 import { refreshStorage } from "./sidebar.js";
 import { apiUrl, joinPath, spaceOf, spaceOfLocation, type Space } from "./space.js";
 import { showToast } from "./toast.js";
-import type { FileItem, Listing, Mount, ServerConfig, StorageOverview } from "./types.js";
+import type { FileItem, Listing, ServerConfig } from "./types.js";
 import { TransferPanel } from "./transfers.js";
 import { UploadQueue } from "./upload-queue.js";
 
@@ -224,11 +225,13 @@ async function load(container: HTMLElement, options: BrowserOptions): Promise<vo
     const view = new FolderView(container, options.path, listing);
     current = view;
     view.mount();
-    // 未完成的清單不屬於任何資料夾，但每次載入時更新，使用者總是看到最新的狀態
+    // 未完成的清單不屬於任何資料夾，但每次載入時更新，使用者總是看到最新的狀態。
+    // 容量不在這裡讀：切換資料夾時側欄已經讀過（renderSidebar），改變容量的操作完成時也各自讀一次
     pending.refresh(place.space);
     transfers.refresh();
-    refreshStorage();
   } catch (error) {
+    // 打不開：硬碟可能剛被移除，或掛載被收回。下一次重新取得硬碟清單，側欄不會一直顯示它
+    forgetDisks();
     if (token !== navigation || isHandledGlobally(error)) {
       return;
     }
@@ -247,10 +250,10 @@ async function rootLabelOf(options: BrowserOptions): Promise<string> {
       return t("My files");
     case "disk": {
       if (!options.admin) {
-        const mounts = await api.get<Mount[]>("/api/mounts");
+        const mounts = await myMounts();
         return mounts.find((mount) => mount.id === location.disk)?.name ?? t("Disk");
       }
-      const storage = await api.get<StorageOverview>("/api/admin/storage");
+      const storage = await storageOverview();
       return storage.volumes.find((volume) => volume.id === location.disk)?.name ?? t("Disk");
     }
   }
@@ -261,7 +264,7 @@ async function placesFor(options: BrowserOptions): Promise<FolderPlace[]> {
   const mine: FolderPlace = { space: null, rootLabel: t("My files") };
   if (!options.admin) {
     try {
-      const mounts = await api.get<Mount[]>("/api/mounts");
+      const mounts = await myMounts();
       // 傳輸清單顯示來源與目的地的名稱：唯讀的掛載也可能是來源
       for (const mount of mounts) {
         spaceLabels.set(spaceOf(mount.id), mount.name);
@@ -275,7 +278,7 @@ async function placesFor(options: BrowserOptions): Promise<FolderPlace[]> {
     }
   }
   try {
-    const storage = await api.get<StorageOverview>("/api/admin/storage");
+    const storage = await storageOverview();
     const home = storage.users.find((user) => user.user_id === options.userId)?.volume_id ?? null;
     const disks = storage.volumes
       .filter((volume) => volume.id !== home)

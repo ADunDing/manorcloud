@@ -34,6 +34,7 @@ type Listener = () => void;
 
 const unauthorizedListeners = new Set<Listener>();
 const passwordChangeListeners = new Set<Listener>();
+const modifiedListeners = new Set<(path: string) => void>();
 
 /** 註冊「登入失效」的處理函式（例如切換到登入畫面） */
 export function onUnauthorized(listener: Listener): void {
@@ -47,6 +48,14 @@ export function onUnauthorized(listener: Listener): void {
  */
 export function onPasswordChangeRequired(listener: Listener): void {
   passwordChangeListeners.add(listener);
+}
+
+/**
+ * 註冊「修改成功」的處理函式：POST、PUT、PATCH、DELETE 成功之後呼叫，參數是請求的路徑。
+ * 用來清掉前端暫存的資料（例如管理員改了硬碟的設定，見 disks.ts）
+ */
+export function onModified(listener: (path: string) => void): void {
+  modifiedListeners.add(listener);
 }
 
 /**
@@ -112,6 +121,10 @@ async function request<T>(
 
   if (!response.ok) {
     throw errorFromResponse(response.status, body, notifyUnauthorized);
+  }
+
+  if (method !== "GET") {
+    modifiedListeners.forEach((listener) => listener(path));
   }
 
   // 型別由呼叫端指定，相信伺服器的回應符合 types.ts 中的定義

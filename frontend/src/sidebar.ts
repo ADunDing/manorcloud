@@ -5,13 +5,14 @@
 
 import { t } from "./i18n.js";
 import { api } from "./api.js";
+import { myMounts, storageOverview } from "./disks.js";
 import { h } from "./dom.js";
 import { formatSize } from "./format.js";
 import { icon } from "./icons.js";
 import { dropdown, menuItem, menuSeparator } from "./menu.js";
 import { filesHref, MY_FILES, SHARED_HREF, TRASH_HREF, type Location } from "./router.js";
 import { spaceOfLocation, withSpace, type Space } from "./space.js";
-import type { Mount, StorageInfo, StorageOverview } from "./types.js";
+import type { StorageInfo } from "./types.js";
 
 /** 目前所在的區塊：側欄中對應的項目會反白。帳號設定、使用者管理等頁面不屬於任何一個 */
 type Section = "files" | "trash" | "shared" | null;
@@ -171,7 +172,7 @@ async function loadDisks(
   userId: number | undefined,
 ): Promise<void> {
   try {
-    const overview = await api.get<StorageOverview>("/api/admin/storage");
+    const overview = await storageOverview();
     const home = overview.users.find((user) => user.user_id === userId)?.volume_id ?? null;
     const disk = section === "files" && location.kind === "disk" ? location.disk : undefined;
     // 自己的檔案所在的那一顆就是 My files
@@ -208,7 +209,7 @@ async function loadDisks(
  */
 async function loadMounts(myFilesItem: HTMLElement, section: Section, location: Location): Promise<void> {
   try {
-    const mounts = await api.get<Mount[]>("/api/mounts");
+    const mounts = await myMounts();
     const disk = section === "files" && location.kind === "disk" ? location.disk : undefined;
     const items = mounts.map((mount) =>
       h(
