@@ -84,6 +84,8 @@ async fn accept_loop(
                 continue;
             }
         };
+        // 握手之前就設定：握手本身也是一來一回的小封包
+        super::set_no_delay(&stream);
         let acceptor = acceptor.clone();
         let tx = tx.clone();
         tokio::spawn(async move {

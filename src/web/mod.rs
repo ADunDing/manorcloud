@@ -32,6 +32,7 @@ mod test_support;
 pub use server_settings::load_settings;
 pub use state::AppState;
 
+use axum::serve::ListenerExt;
 use axum::{Router, middleware};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -74,7 +75,10 @@ pub async fn run(
             Ok(listener) => shutdown::serve_until(listener, app, stop, SHUTDOWN_GRACE).await,
             Err(e) => Err(e),
         },
-        None => shutdown::serve_until(listener, app, stop, SHUTDOWN_GRACE).await,
+        None => {
+            let listener = listener.tap_io(|tcp| set_no_delay(tcp));
+            shutdown::serve_until(listener, app, stop, SHUTDOWN_GRACE).await
+        }
     };
     match result {
         Ok(shutdown::Shutdown::Graceful) => println!("stopped: all requests finished"),
@@ -87,6 +91,13 @@ pub async fn run(
             std::process::exit(1);
         }
     }
+}
+
+/// 每個連線都關掉 Nagle 演算法（TCP_NODELAY）：小的回應（JSON、304、TLS 的握手訊息）立刻送出，
+/// 不等湊滿一個封包。否則碰上對方的延遲確認（delayed ACK），偶爾會多等約 40 毫秒。
+/// 大檔案本來就是一大塊一大塊送出，不受影響。設定失敗只是少了這個優化，連線照常使用
+fn set_no_delay(stream: &tokio::net::TcpStream) {
+    let _ = stream.set_nodelay(true);
 }
 
 /// 組裝完整的應用程式。獨立出來讓測試可以直接使用。
