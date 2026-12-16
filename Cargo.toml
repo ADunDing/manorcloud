@@ -51,6 +51,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [profile.release]
 strip = true
+# 整個程式（包括用到的套件）一起最佳化：執行檔較小、稍微快一點。
+# 代價是發佈時編譯比較久；平常的 cargo run、cargo test 用 dev 設定，不受影響
+lto = "thin"
+codegen-units = 1
 
 [profile.dev.package."*"]
 opt-level = 2
