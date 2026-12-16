@@ -279,11 +279,11 @@ fn lock(file: &File, mode: libc::c_int) -> Result<(), PartError> {
 // ==================== 第二步：續寫與完成 ====================
 
 /// 收到的資料先累積到這麼多才寫入檔案：網路送來的是很多小塊，一塊一塊寫浪費系統呼叫
-const WRITE_BUFFER: usize = 1024 * 1024;
+pub(crate) const WRITE_BUFFER: usize = 1024 * 1024;
 
 /// 每寫入這麼多，就請系統在背景開始寫進硬碟（不等待）。
 /// 最後 fsync 時剩下要寫的就不多，不會在每段結束時才一次寫完整段、讓上傳停下來等
-const WRITE_BACK_EVERY: u64 = 8 * 1024 * 1024;
+pub(crate) const WRITE_BACK_EVERY: u64 = 8 * 1024 * 1024;
 
 /// 持有獨佔鎖、已經截斷到已確認長度、可以寫入的暫存檔
 pub struct PartFile {

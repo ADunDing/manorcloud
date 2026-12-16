@@ -24,6 +24,7 @@ use serde::Deserialize;
 
 use crate::files::name::{numbered_name, validate_file_name};
 pub use crate::relpath::RelPath;
+use crate::storage::resumable::{WRITE_BACK_EVERY, WRITE_BUFFER};
 
 /// ManorCloud 自己的資料夾：每顆硬碟的最上層各有一個
 pub const SYSTEM_DIR: &str = ".manorcloud";
@@ -727,12 +728,18 @@ pub fn unix_time(seconds: i64) -> SystemTime {
 // ==================== 一般上傳 ====================
 
 /// 一般上傳（一次送完）的暫存檔：放在 `tmp` 中，完成後用 `finish` 放到正式的名稱上。
-/// 被丟棄時（失敗、取消）刪除暫存檔
+/// 被丟棄時（失敗、取消）刪除暫存檔。
+///
+/// 寫入方式和分段上傳一樣（見 storage/resumable.rs）：網路送來的小塊先累積到 1MB 才寫，
+/// 每寫 8MB 就請系統在背景開始寫進硬碟，最後 fsync 時剩下要寫的就不多。
+/// WebDAV 上傳大檔案時都走這裡，用戶端不會在送完最後一個位元組後等太久而逾時
 pub struct Upload {
     temp: PathBuf,
-    file: Option<tokio::fs::File>,
+    file: Option<tokio::io::BufWriter<tokio::fs::File>>,
     size: u64,
     limit: u64,
+    /// 已經請系統開始寫進硬碟的位置
+    written_back: u64,
 }
 
 impl Upload {
@@ -746,9 +753,10 @@ impl Upload {
             .await?;
         Ok(Upload {
             temp,
-            file: Some(file),
+            file: Some(tokio::io::BufWriter::with_capacity(WRITE_BUFFER, file)),
             size: 0,
             limit,
+            written_back: 0,
         })
     }
 
@@ -761,10 +769,21 @@ impl Upload {
                 "The file is larger than the upload limit",
             ));
         }
-        match &mut self.file {
-            Some(file) => file.write_all(chunk).await,
-            None => Err(io::Error::other("the upload is already finished")),
+        let Some(file) = &mut self.file else {
+            return Err(io::Error::other("the upload is already finished"));
+        };
+        file.write_all(chunk).await?;
+        if self.size - self.written_back >= WRITE_BACK_EVERY {
+            file.flush().await?;
+            start_write_back_async(
+                file.get_ref(),
+                self.written_back,
+                self.size - self.written_back,
+            )
+            .await;
+            self.written_back = self.size;
         }
+        Ok(())
     }
 
     pub fn size(&self) -> u64 {
@@ -778,14 +797,27 @@ impl Upload {
         name: String,
         on_conflict: OnConflict,
     ) -> io::Result<String> {
-        if let Some(file) = self.file.take() {
-            file.sync_all().await?;
+        use tokio::io::AsyncWriteExt;
+        if let Some(mut file) = self.file.take() {
+            file.flush().await?;
+            file.get_mut().sync_all().await?;
         }
         let temp = self.temp.clone();
         tokio::task::spawn_blocking(move || place(&temp, &dir, &name, on_conflict))
             .await
             .map_err(io::Error::other)?
     }
+}
+
+/// `start_write_back` 的非同步版本：硬碟忙的時候 sync_file_range 可能要等一下，
+/// 不能卡住處理其他請求的執行緒。只是提示，失敗也不影響正確性
+async fn start_write_back_async(file: &tokio::fs::File, offset: u64, len: u64) {
+    // 複製一份 fd 交給背景執行緒，原本的檔案繼續寫
+    let Ok(file) = file.try_clone().await else {
+        return;
+    };
+    let file = file.into_std().await;
+    let _ = tokio::task::spawn_blocking(move || start_write_back(&file, offset, len)).await;
 }
 
 impl Drop for Upload {
@@ -997,6 +1029,41 @@ mod tests {
 
         assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
     }
+
+    #[tokio::test]
+    async fn large_uploads_arrive_intact_through_the_buffer() {
+        let root = tempfile::tempdir().unwrap();
+        let tmp = root.path().join("tmp");
+        // 像網路送來的一樣：很多小塊，中間夾一塊比緩衝區還大的；總共跨過兩次背景寫入點
+        let mut expected = Vec::new();
+        let mut upload = Upload::create(&tmp, u64::MAX).await.unwrap();
+        for i in 0..1300u32 {
+            let len = if i == 700 {
+                3 * WRITE_BUFFER
+            } else {
+                16 * 1024 + 7
+            };
+            let chunk: Vec<u8> = (0..len).map(|j| (i as usize * 31 + j) as u8).collect();
+            upload.write_chunk(&chunk).await.unwrap();
+            expected.extend_from_slice(&chunk);
+        }
+        assert!(upload.size() > 2 * WRITE_BACK_EVERY);
+        // 背景寫入前會先把緩衝區寫進檔案：大部分內容已經在暫存檔裡了
+        let temp = std::fs::read_dir(&tmp).unwrap().next().unwrap().unwrap();
+        assert!(temp.metadata().unwrap().len() >= 2 * WRITE_BACK_EVERY);
+
+        let name = upload
+            .finish(
+                root.path().to_path_buf(),
+                "big.bin".into(),
+                OnConflict::Rename,
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(root.path().join(name)).unwrap(), expected);
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
+    }
+
     #[test]
     fn search_finds_names_in_subfolders_shallow_first() {
         let dir = tempfile::tempdir().unwrap();
