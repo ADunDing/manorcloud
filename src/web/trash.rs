@@ -104,6 +104,8 @@ async fn restore(
     let parent = original.parent().unwrap_or_default();
     space.check_write_in(&parent).map_err(denied)?;
 
+    // 用查到的紀錄，而不是網址上的編號：操作的一定是確認過屬於這個垃圾桶的那一筆
+    let id = item.id;
     let source = storage::trash_path(&space.root, id);
     let root = space.root.clone();
     let abs_parent = space.abs(&parent)?;
@@ -162,11 +164,12 @@ async fn delete_forever(
     UrlPath(id): UrlPath<i64>,
 ) -> Result<StatusCode, AppError> {
     let place = space.trash;
-    trash_db::find(&pool, place, id)
+    let item = trash_db::find(&pool, place, id)
         .await?
         .ok_or_else(not_in_trash)?;
     check_can_purge(&space)?;
-    purge(&pool, &space, id).await?;
+    // 用查到的紀錄，而不是網址上的編號（同 restore）
+    purge(&pool, &space, item.id).await?;
     // 配額的用量包含垃圾桶：重新計算
     quota::forget(&data_dir, user.id);
     Ok(StatusCode::NO_CONTENT)

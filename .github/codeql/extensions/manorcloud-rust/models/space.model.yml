@@ -1,0 +1,18 @@
+# CodeQL 把 axum 處理函式的每一個參數都當成使用者的輸入，只認得 axum 內建的 State 是伺服器自己的資料。
+# 我們的 InSpace（web/extract.rs）也是參數，但其中 Space 的這兩個欄位是伺服器查出來的：
+#
+# - root：硬碟的根目錄。來自設定檔（資料目錄）或資料庫中管理員加入的儲存位置
+# - base：空間在硬碟中的位置（users/{資料夾}），來自資料庫
+#
+# 請求只決定「用哪一個空間」（網址的 space= 只能是 me、default 或數字），而且會先確認權限。
+# 沒有這段說明時，所有從這兩個欄位組出來的路徑（暫存資料夾、垃圾桶、縮圖快取等）都會被當成使用者控制的路徑。
+#
+# 寫法與 CodeQL 自己對 axum::extract::state::State(0) 的設定相同。只排除這兩個欄位：
+# 請求真正帶來的資料（檔案路徑、名稱、網址參數）仍然照常檢查。
+extensions:
+  - addsTo:
+      pack: codeql/rust-all
+      extensible: excludeFieldTaintStep
+    data:
+      - ["manorcloud::space::Space::root"]
+      - ["manorcloud::space::Space::base"]

@@ -1,0 +1,10 @@
+# 給 CodeQL 的補充說明（model pack）：告訴它 ManorCloud 自己的程式中哪些資料不是使用者給的。
+# 放在 .github/codeql/extensions/ 底下，CodeQL 建立資料庫時會自動讀取，不必修改 workflow。
+# 只影響 Rust 的分析。
+name: manorcloud/rust-models
+version: 0.0.1
+library: true
+extensionTargets:
+  codeql/rust-all: "*"
+dataExtensions:
+  - models/*.yml
