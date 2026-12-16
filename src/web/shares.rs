@@ -463,8 +463,8 @@ async fn file(
         .to_string();
     let root = space.root.clone();
     let (file, meta, etag) = blocking(move || {
-        let (file, meta) = tree::open_file(&root, &abs)?;
-        let etag = tree::etag(&tree::resolve(&root, &abs, true)?, &meta);
+        let (file, meta, path) = tree::open_file(&root, &abs)?;
+        let etag = tree::etag(&path, &meta);
         Ok((file, meta, etag))
     })
     .await?;

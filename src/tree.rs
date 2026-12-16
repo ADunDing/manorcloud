@@ -135,16 +135,26 @@ pub fn modified(meta: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-/// 開啟一個檔案來讀取：不跟隨符號連結，而且必須是一般檔案
-pub fn open_file(root: &Path, rel: &RelPath) -> io::Result<(std::fs::File, std::fs::Metadata)> {
+/// 開啟一個檔案來讀取：不跟隨符號連結，而且必須是一般檔案。
+/// 一併回傳解析好的路徑（算 ETag、縮圖快取的位置要用），呼叫端不必再解析一次
+pub fn open_file(
+    root: &Path,
+    rel: &RelPath,
+) -> io::Result<(std::fs::File, std::fs::Metadata, PathBuf)> {
     if rel.is_root() {
         return Err(not_found("not a file"));
     }
     let path = resolve(root, rel, true)?;
+    let (file, meta) = open_resolved(&path)?;
+    Ok((file, meta, path))
+}
+
+/// 開啟 `resolve` 已經確認過的路徑來讀取：不跟隨符號連結，而且必須是一般檔案
+pub fn open_resolved(path: &Path) -> io::Result<(std::fs::File, std::fs::Metadata)> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)?;
+        .open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(not_found("not a file"));
@@ -280,6 +290,10 @@ pub fn search_terms(query: &str) -> Vec<String> {
 
 /// 比對用的名稱：NFC（macOS 傳來的檔名可能是 NFD）與小寫
 fn fold(text: &str) -> String {
+    // 純英數的名稱本來就是 NFC：跳過正規化，搜尋時每個項目都會經過這裡
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     use unicode_normalization::UnicodeNormalization;
     text.nfc().collect::<String>().to_lowercase()
 }
@@ -288,7 +302,10 @@ fn fold(text: &str) -> String {
 ///
 /// 由淺到深走訪（上層的結果排在前面），找到 `limit` 個就停止，第二個回傳值表示還有更多。
 /// 略過符號連結、特殊檔案、ManorCloud 自己的資料夾，以及 `include(所在資料夾, 名稱)` 回傳
-/// false 的項目（資料夾被略過時，裡面的內容也不會搜尋）
+/// false 的項目（資料夾被略過時，裡面的內容也不會搜尋）。
+///
+/// 只有名稱符合的項目才讀取大小與修改時間：是檔案還是資料夾，讀資料夾的內容時就一起知道了，
+/// 不必對每個項目各讀一次。搜尋上萬個檔案、只找到幾個時，讀硬碟的次數少很多（傳統硬碟上最明顯）
 pub fn search(
     root: &Path,
     rel: &RelPath,
@@ -304,19 +321,21 @@ pub fn search(
             // 讀不到的子資料夾（權限）跳過，不讓整個搜尋失敗
             continue;
         };
-        let mut items: Vec<_> = items.filter_map(Result::ok).collect();
-        items.sort_by_key(|item| item.file_name());
-        for item in items {
-            let Ok(name) = item.file_name().into_string() else {
-                continue;
-            };
+        // 名稱先轉好再排序：排序時不必每次比較都重新複製一份名稱。不是 UTF-8 的名稱略過
+        let mut items: Vec<(String, std::fs::DirEntry)> = items
+            .filter_map(Result::ok)
+            .filter_map(|item| item.file_name().into_string().ok().map(|name| (name, item)))
+            .collect();
+        items.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (name, item) in items {
             if is_system_name(&name) || !include(&dir_rel, &name) {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(item.path()) else {
+            // 大部分的檔案系統在讀資料夾時就告訴我們種類，不必另外讀取；
+            // 不提供的（少數網路磁碟）由標準函式庫自動改成讀取一次。不跟隨符號連結
+            let Ok(kind) = item.file_type() else {
                 continue;
             };
-            let kind = meta.file_type();
             if !(kind.is_file() || kind.is_dir()) {
                 continue;
             }
@@ -326,15 +345,20 @@ pub fn search(
                 if found.len() == limit {
                     return Ok((found, true));
                 }
-                found.push(Found {
-                    path: path.clone(),
-                    entry: Entry {
-                        name,
-                        is_dir: kind.is_dir(),
-                        size: if kind.is_dir() { 0 } else { meta.len() },
-                        modified: modified(&meta),
-                    },
-                });
+                // 名稱符合才讀大小與時間（不跟隨符號連結）。這段期間被刪除或換掉的就跳過
+                if let Ok(meta) = item.metadata()
+                    && meta.file_type() == kind
+                {
+                    found.push(Found {
+                        path: path.clone(),
+                        entry: Entry {
+                            name,
+                            is_dir: kind.is_dir(),
+                            size: if kind.is_dir() { 0 } else { meta.len() },
+                            modified: modified(&meta),
+                        },
+                    });
+                }
             }
             if kind.is_dir() {
                 queue.push_back((item.path(), path));
@@ -1074,6 +1098,9 @@ mod tests {
         std::fs::write(root.join("相片/2026/other.pdf"), b"x").unwrap();
         std::fs::write(root.join(".invoice-2026"), b"x").unwrap();
         std::os::unix::fs::symlink("/etc", root.join("invoice-link-2026")).unwrap();
+        // 特殊檔案（socket）也略過
+        let _socket =
+            std::os::unix::net::UnixListener::bind(root.join("invoice-socket-2026")).unwrap();
         // macOS 的 NFD 檔名
         std::fs::write(root.join("cafe\u{301} 2026"), b"x").unwrap();
 
@@ -1108,6 +1135,11 @@ mod tests {
         // 只在子資料夾中搜尋；路徑從那個資料夾算起
         let photos = RelPath::parse("相片").unwrap();
         let (found, _) = search(root, &photos, &search_terms("2026"), &visible, 10).unwrap();
+        // 找到的項目帶著正確的種類、大小與修改時間
+        let folder = &found[0].entry;
+        assert!(folder.is_dir && folder.size == 0 && folder.modified > 0);
+        let file = &found[1].entry;
+        assert!(!file.is_dir && file.size == 1 && file.modified > 0);
         assert_eq!(names(found), ["2026", "2026/旅行/invoice-2026-03.pdf"]);
 
         let (found, more) =

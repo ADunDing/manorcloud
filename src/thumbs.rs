@@ -100,11 +100,11 @@ pub struct Source {
 
 /// 開啟原始圖片並算出快取的位置。快取已經有了就直接回傳內容
 pub fn cached(root: &Path, rel: &RelPath, size: Size) -> io::Result<Result<Vec<u8>, Source>> {
-    let (file, meta) = tree::open_file(root, rel)?;
+    let (file, meta, path) = tree::open_file(root, rel)?;
     if meta.len() > MAX_SOURCE_BYTES {
         return Err(unsupported());
     }
-    let key = cache_key(&tree::resolve(root, rel, true)?, &meta, size);
+    let key = cache_key(&path, &meta, size);
     let cached = cache_dir(root).join(&key[..2]).join(format!("{key}.jpg"));
     match std::fs::read(&cached) {
         Ok(bytes) => {

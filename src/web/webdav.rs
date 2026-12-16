@@ -335,11 +335,11 @@ async fn get(cx: &Ctx, rel: &RelPath, head: bool) -> DavResult {
         return Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response());
     }
     let name = rel.name().unwrap_or_default().to_string();
-    let root = cx.space.root.clone();
-    let abs = cx.space.abs(rel).map_err(not_found)?;
+    // find 已經解析好路徑：直接開啟，不必再解析一次
+    let path = found.path;
     let (file, meta, etag) = blocking(move || {
-        let (file, meta) = tree::open_file(&root, &abs)?;
-        let etag = tree::etag(&tree::resolve(&root, &abs, true)?, &meta);
+        let (file, meta) = tree::open_resolved(&path)?;
+        let etag = tree::etag(&path, &meta);
         Ok((file, meta, etag))
     })
     .await
