@@ -21,15 +21,19 @@
 //! 拿到獨佔鎖之後，呼叫端才讀取資料庫的已確認長度，確認已經傳完。
 //!
 //! 鎖跟著開啟的檔案走：被丟棄時（包括請求中途斷線、程式當掉）作業系統自動釋放。
+//! 平常丟棄時會先明確解鎖（見 `LockedFile`），不等檔案真正關閉。
 
 use std::fmt;
 use std::io::{self, SeekFrom};
+use std::ops::{Deref, DerefMut};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use tokio::fs::{self, File, OpenOptions};
-use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
+use tokio::io::{AsyncSeekExt, AsyncWrite, AsyncWriteExt, BufWriter};
 
 use super::is_valid_key;
 use crate::tree::{self, OnConflict};
@@ -157,7 +161,7 @@ pub async fn remove_part(dir: &Path, id: &str) -> Result<(), PartError> {
 ///
 /// 拿到它之後，呼叫端才讀取資料庫的已確認長度。
 pub struct PartLock {
-    file: File,
+    file: LockedFile,
     path: PathBuf,
 }
 
@@ -248,8 +252,9 @@ impl PartLock {
 ///
 /// 另一個請求可能在 finish 之前開啟了檔案、之後才拿到鎖：
 /// 那時它握著的是已經放到正式名稱上的完成檔案。比對裝置與 inode 編號，不同就當作暫存檔已經不在。
-async fn lock_current(file: File, path: &Path, mode: libc::c_int) -> Result<File, PartError> {
+async fn lock_current(file: File, path: &Path, mode: libc::c_int) -> Result<LockedFile, PartError> {
     lock(&file, mode)?;
+    let file = LockedFile::new(file);
 
     let opened = file.metadata().await?;
     match fs::symlink_metadata(path).await {
@@ -276,6 +281,90 @@ fn lock(file: &File, mode: libc::c_int) -> Result<(), PartError> {
     }
 }
 
+/// 持有 flock 的檔案：丟棄時先明確解鎖，不靠關閉檔案來釋放鎖。
+///
+/// 只靠關閉不夠：鎖屬於「開啟的檔案」，同一程序中任何地方開子程序（例如測試裡的 `tar`）時，
+/// 子程序會暫時複製一份所有開著的檔案，直到它執行新程式時才關閉。
+/// 這段期間關掉我們這份，鎖仍然被子程序那份握著；明確解鎖對所有複製出去的份都有效。
+///
+/// 但寫入或截斷可能還在背景執行（請求中途斷線時，tokio 的 File 會讓進行中的操作做完）：
+/// 這時提早解鎖，別人可能在操作落地之前就拿到鎖。所以只有在確定沒有進行中的
+/// 寫入或截斷時（`settled`）才明確解鎖，否則照舊等最後一份關閉時由作業系統釋放。
+struct LockedFile {
+    file: File,
+    /// 沒有進行中的寫入或截斷：剛開啟、flush 完成、或截斷完成之後
+    settled: bool,
+}
+
+impl LockedFile {
+    fn new(file: File) -> Self {
+        LockedFile {
+            file,
+            settled: true,
+        }
+    }
+
+    /// 截斷（同名方法優先於 `File::set_len`，所以一定會經過這裡）
+    async fn set_len(&mut self, len: u64) -> io::Result<()> {
+        self.settled = false;
+        self.file.set_len(len).await?;
+        self.settled = true;
+        Ok(())
+    }
+}
+
+impl Deref for LockedFile {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+
+impl DerefMut for LockedFile {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.file
+    }
+}
+
+impl AsyncWrite for LockedFile {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        // tokio 的 File 交給背景執行就先回報寫完了：要等 flush 才算真的寫完
+        self.settled = false;
+        Pin::new(&mut self.file).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.file).poll_flush(cx);
+        if let Poll::Ready(Ok(())) = result {
+            self.settled = true;
+        }
+        result
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.file).poll_shutdown(cx);
+        if let Poll::Ready(Ok(())) = result {
+            self.settled = true;
+        }
+        result
+    }
+}
+
+impl Drop for LockedFile {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if self.settled {
+            // SAFETY: fd 來自仍然開啟中的檔案（self.file 在這之後才被丟棄）。
+            // 失敗也沒關係：檔案關閉時作業系統仍會釋放
+            unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
+
 // ==================== 第二步：續寫與完成 ====================
 
 /// 收到的資料先累積到這麼多才寫入檔案：網路送來的是很多小塊，一塊一塊寫浪費系統呼叫
@@ -287,7 +376,7 @@ pub(crate) const WRITE_BACK_EVERY: u64 = 8 * 1024 * 1024;
 
 /// 持有獨佔鎖、已經截斷到已確認長度、可以寫入的暫存檔
 pub struct PartFile {
-    file: BufWriter<File>,
+    file: BufWriter<LockedFile>,
     path: PathBuf,
     /// 目前寫到的位置（開始時是這一段的起點，之後隨寫入增加）
     len: u64,
@@ -636,6 +725,27 @@ mod tests {
             Err(PartError::Busy)
         ));
         drop(finishing);
+    }
+
+    /// 同一程序中有人開子程序時，子程序會暫時握著一份複製的檔案：丟棄時仍要立刻釋放鎖
+    #[tokio::test]
+    async fn dropping_releases_the_lock_even_if_the_file_was_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        create_part(dir.path(), ID, 0).await.unwrap();
+
+        let lock = PartLock::acquire(dir.path(), ID).await.unwrap();
+        let copy = lock.file.try_clone().await.unwrap();
+        drop(lock);
+        let lock = PartLock::acquire_shared(dir.path(), ID).await.unwrap();
+        drop(copy);
+
+        let mut file = lock.write_at(0, 0, 5).await.unwrap();
+        file.write_chunk(b"hello").await.unwrap();
+        file.sync().await.unwrap();
+        let copy = file.file.get_ref().try_clone().await.unwrap();
+        drop(file);
+        let file = open(dir.path(), 5, 5).await.unwrap();
+        drop((file, copy));
     }
 
     #[tokio::test]
