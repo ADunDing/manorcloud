@@ -8,8 +8,8 @@
     "test": "npm run build && node --test test/*.test.mjs"
   },
   "devDependencies": {
-    "material-icon-theme": "5.40.0",
+    "material-icon-theme": "5.41.0",
     "pdfjs-dist": "6.5.438",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
